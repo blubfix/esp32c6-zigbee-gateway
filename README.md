@@ -60,6 +60,14 @@ Die LED am XIAO blitzt alle 10 s, solange alles läuft. Einmal Blinken heißt Me
 
 Wer sich helfen lassen möchte: In [CLAUDE_PROMPT.md](CLAUDE_PROMPT.md) liegt ein passender Prompt.
 
+## Verwendete Bibliotheken
+
+PlatformIO lädt sie beim Bauen, sie liegen nicht in diesem Repo.
+
+- [ESP-IDF](https://github.com/espressif/esp-idf) 5.4 mit FreeRTOS, Wi-Fi und MQTT-Client: überwiegend Apache 2.0, einzelne Teile eigene Lizenzen (FreeRTOS: MIT)
+- [esp-zigbee-lib](https://github.com/espressif/esp-zigbee-sdk) 1.6: Apache 2.0
+- [esp-zboss-lib](https://github.com/espressif/esp-zboss-lib) 1.6 (DSR Corporation, Espressif): BSD-ähnlich mit Zusatzbedingungen, siehe deren LICENSE
+
 ## Lizenz
 
-[MIT](LICENSE)
+[MIT](LICENSE), gilt für den Code in diesem Repo.
