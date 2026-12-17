@@ -1,7 +1,7 @@
 // ============================================================
-//  main.c — Zigbee-Seriell-Gateway
+//  main.c — Zigbee-Gateway
 //
-//  Board: ESP32-C6-WROOM-1 DevKit, Konsole über WCH-USB-Seriell (UART0)
+//  Board: ESP32-C6-WROOM-1 DevKit, Konsole über UART
 //         oder XIAO ESP32-C6 (env xiao_esp32c6): externe Antenne, Status-LED, Konsole über USB-C
 //
 //  Einstiegspunkt:
@@ -9,7 +9,7 @@
 //    2. MQTT    — WLAN + Broker, Home-Assistant-Discovery
 //    3. Zigbee  — Koordinator-Task, gibt alle Messwerte als JSON-Zeilen und per MQTT aus
 //
-//  Protokoll und Anzeige: README.md, dashboard/dashboard.py
+//  Protokoll: README.md
 // ============================================================
 
 #include "nvs_flash.h"

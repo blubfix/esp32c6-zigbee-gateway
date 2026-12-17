@@ -102,7 +102,7 @@ static const Measurement measurements[] = {
 #define MEASUREMENT_COUNT (sizeof(measurements) / sizeof(measurements[0]))
 
 static esp_mqtt_client_handle_t client;
-// ponytail: ohne Lock – Zigbee-Task hängt nur an (erst String, dann Zähler), MQTT-Task liest; reicht für 16 Einträge
+// Kein Lock nötig: nur der Zigbee-Task schreibt (erst String, dann Zähler), der MQTT-Task liest.
 static char knownIeee[MAX_KNOWN][17];
 static volatile int knownCount;
 

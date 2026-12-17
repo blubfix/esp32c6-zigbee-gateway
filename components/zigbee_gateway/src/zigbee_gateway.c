@@ -7,7 +7,7 @@
 //  Danach kommen Reports von selbst (REPORT_ATTR-Callback).
 //
 //  Jeder Wert wird unverändert als JSON-Zeile ausgegeben, die
-//  Umrechnung macht der Mac bzw. Home Assistant (über mqtt_bridge). Alle printf-Aufrufe laufen im
+//  Umrechnung macht Home Assistant (über mqtt_bridge). Alle printf-Aufrufe laufen im
 //  Zigbee-Task (Callbacks + Scheduler), Zeilen mischen sich nicht.
 // ============================================================
 
@@ -117,7 +117,7 @@ static void printNetwork(void)
 }
 
 // Netz und Funkqualität aller Kinder ausgeben und sich selbst neu einplanen.
-// "net" wiederholt sich, weil die App auch später zuschalten kann (Port öffnen setzt den ESP nicht zurück).
+// "net" wiederholt sich, damit man es auch beim späteren Öffnen der Konsole sieht.
 static void printLinks(uint8_t unused)
 {
     printNetwork();
@@ -190,7 +190,7 @@ static void onTemperatureMatch(esp_zb_zdp_status_t status, uint16_t addr, uint8_
         return;
     }
     ESP_LOGI(TAG, "temperature sensor 0x%04x, endpoint %d", addr, endpoint);
-    // ponytail: nimmt an, dass Feuchte und Batterie auf demselben Endpoint liegen (SNZB-02); für andere Sensoren getrennt matchen
+    // Feuchte und Batterie werden auf demselben Endpoint erwartet (so beim SNZB-02).
     bindCluster(addr, endpoint, ESP_ZB_ZCL_CLUSTER_ID_TEMP_MEASUREMENT);
     bindCluster(addr, endpoint, ESP_ZB_ZCL_CLUSTER_ID_REL_HUMIDITY_MEASUREMENT);
     bindCluster(addr, endpoint, ESP_ZB_ZCL_CLUSTER_ID_POWER_CONFIG);
