@@ -10,6 +10,8 @@ Andere Geräte wie Lampen oder Schalter werden nicht unterstützt. Gemeldet werd
 
 ## Hardware
 
+Das Gehäuse zum Drucken gibt es auf [Printables](https://www.printables.com/model/1963539-xiao-esp32-c6-case-for-home-assistant-zigbee-gatew).
+
 Ich nutze einen Seeed XIAO ESP32-C6 mit externer Antenne (`xiao_esp32c6`). Die Firmware schaltet dabei fest auf den Antennenanschluss um, also nicht ohne Antenne betreiben. Alternativ geht das ESP32-C6-DevKitC-1 (`esp32c6_devkitc`).
 
 ## Home Assistant vorbereiten
