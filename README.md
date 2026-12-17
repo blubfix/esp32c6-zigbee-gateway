@@ -105,3 +105,7 @@ python3 dashboard/dashboard.py
 | `{"ev":"join","ieee":"…","addr":"1a2b","new":1}` | Gerät beigetreten |
 | `{"ev":"attr","ieee":"…","cluster":1026,"attr":0,"value":2345,…}` | Rohwert: 0x0402 Temperatur (0,01 °C), 0x0405 Feuchte (0,01 %), 0x0001/0x0021 Batterie (0,5 %), 0x0001/0x0020 Spannung (100 mV) |
 | `{"ev":"link","ieee":"…","lqi":200,"rssi":-60,"age":3,…}` | alle 30 s Funkqualität |
+
+## Lizenz
+
+[MIT](LICENSE): frei nutzbar, auch kommerziell. Der Copyright-Vermerk mit meinem Namen muss erhalten bleiben.
