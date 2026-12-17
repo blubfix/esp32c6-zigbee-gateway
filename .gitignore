@@ -1,0 +1,10 @@
+.pio/
+managed_components/
+dependencies.lock
+sdkconfig.*
+!sdkconfig.defaults
+dashboard/data/
+__pycache__/
+components/mqtt_bridge/include/credentials.h
+!sdkconfig.xiao_esp32c6
+.vscode/
