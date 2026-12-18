@@ -6,3 +6,8 @@ CONFIG_FREERTOS_HZ=1000
 CONFIG_ZB_ENABLED=y
 CONFIG_ZB_ZCZR=y
 CONFIG_ZB_RADIO_NATIVE=y
+# OTA: neue Firmware muss sich per MQTT melden, sonst Rückfall auf die alte; http:// für /local in Home Assistant
+CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y
+CONFIG_ESP_HTTPS_OTA_ALLOW_HTTP=y
+# -Os: lässt im 1,5-MB-OTA-Slot Platz für spätere Updates
+CONFIG_COMPILER_OPTIMIZATION_SIZE=y

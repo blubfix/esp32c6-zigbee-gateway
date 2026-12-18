@@ -5,5 +5,9 @@ sdkconfig.*
 !sdkconfig.defaults
 __pycache__/
 components/mqtt_bridge/include/credentials.h
+components/mqtt_bridge/include/wifi_credentials.h
 !sdkconfig.xiao_esp32c6
 .vscode/
+compile_commands.json
+misra/report.txt
+misra/rules.txt
