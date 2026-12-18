@@ -389,7 +389,7 @@ static void startOta(const char *url)
 }
 
 // Erster Start nach einem Update: gültig, sobald MQTT steht. Startet er vorher neu, nimmt der Bootloader die alte Firmware.
-// ponytail: MQTT ist das Kriterium; ist der Broker beim ersten Start nach dem Update aus und der Strom geht weg, fällt er auch zurück.
+// Grenze: MQTT ist das Kriterium; ist der Broker beim ersten Start nach dem Update aus und der Strom geht weg, fällt er auch zurück.
 static void confirmFirmware(void)
 {
     esp_ota_img_states_t state;

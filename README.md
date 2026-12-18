@@ -106,10 +106,6 @@ misra/check.sh
 
 Deviations and limits of the check: [misra/DEVIATIONS.md](misra/DEVIATIONS.md).
 
-## Setup with Claude
-
-If you would like help: [CLAUDE_PROMPT.md](CLAUDE_PROMPT.md) contains a suitable prompt.
-
 ## Libraries used
 
 PlatformIO downloads them during the build; they are not part of this repo.
