@@ -54,6 +54,8 @@ The LED on the XIAO flashes every 10 s while everything is running. One blink me
 
 ## Gateway in Home Assistant
 
+![Gateway and three sensors in Home Assistant](ha-devices.webp)
+
 The gateway appears as its own device "Zigbee-Gateway" with:
 
 - uptime, free memory, Wi-Fi RSSI and the reason for the last restart (e.g. "Absturz" = crash, "Watchdog", "Unterspannung" = brownout)
