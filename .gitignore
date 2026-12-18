@@ -11,3 +11,4 @@ components/mqtt_bridge/include/wifi_credentials.h
 compile_commands.json
 misra/report.txt
 misra/rules.txt
+version.txt

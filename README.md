@@ -40,7 +40,7 @@ Then:
 pio run -e xiao_esp32c6 -t upload
 ```
 
-After that, a USB power supply is all it needs. Later updates also work over Wi-Fi, see [Firmware update](#firmware-update).
+After that, a USB power supply is all it needs. The gateway stores the Wi-Fi and MQTT credentials in its flash, so later updates come from GitHub without any credentials in the firmware, see [Firmware update](#firmware-update).
 
 Upgrading from a version without OTA: the partition table has changed, so flash once over USB. The Zigbee network stays at the same flash address, so the sensors do not need to be paired again.
 
@@ -59,18 +59,25 @@ The LED on the XIAO flashes every 10 s while everything is running. One blink me
 The gateway appears as its own device "Zigbee-Gateway" with:
 
 - uptime, free memory, Wi-Fi RSSI and the reason for the last restart (e.g. "Absturz" = crash, "Watchdog", "Unterspannung" = brownout)
-- firmware version or update status
+- firmware version or update status, and an update entity for new releases
 - the "Anlernen" (pairing) switch, the "Neustart" (restart) button and the "Firmware-URL" text field
 
 ## Firmware update
 
-1. Build: `pio run -e xiao_esp32c6`
-2. Copy `.pio/build/xiao_esp32c6/firmware.bin` into Home Assistant's `www` folder (e.g. with the File Editor or Samba add-on).
-3. Enter in the "Firmware-URL" field: `http://<home-assistant>:8123/local/firmware.bin`
+The gateway looks for a new [release](https://github.com/blubfix/esp32c6-zigbee-gateway/releases) after connecting and every 6 hours. A new version shows up in Home Assistant under Settings › Updates; "Install" downloads it straight from GitHub.
 
-Entering the same URL a second time does nothing, because Home Assistant does not resend unchanged text; append something like `?v=2` in that case. The "Neustart" (restart) button is ignored while an update is running.
+Publishing a release: push a version tag, GitHub Actions builds both boards and attaches the firmware.
 
-The "Firmware" sensor shows "Update läuft" (update running), then the gateway restarts and shows the new version. If the new firmware cannot reach the MQTT broker, the gateway falls back to the previous one on the next reset. `https://` URLs with a public certificate (e.g. GitHub releases) work too.
+```bash
+git tag v1.1.0
+git push origin v1.1.0
+```
+
+Release builds contain no credentials and use the ones stored on the gateway. A gateway that has never been flashed over USB with filled-in credentials therefore cannot use them.
+
+Your own build without a release: enter a URL to a `firmware.bin` in the "Firmware-URL" field, e.g. from a local web server (`python3 -m http.server` in `.pio/build/xiao_esp32c6`). Entering the same URL a second time does nothing, because Home Assistant does not resend unchanged text; append something like `?v=2` in that case.
+
+The "Neustart" (restart) button is ignored while an update is running. If the new firmware does not reach the MQTT broker within 5 minutes, the gateway goes back to the previous one.
 
 ## Troubleshooting
 
@@ -85,7 +92,8 @@ The "Firmware" sensor shows "Update läuft" (update running), then the gateway r
 - `zbgw/status`: `online` or `offline`
 - `zbgw/gateway`: diagnostics as JSON, every 60 s
 - `zbgw/firmware`, `zbgw/permit_join`: version/update status, pairing `ON`/`OFF`
-- `zbgw/cmd/restart`, `zbgw/cmd/permit_join`, `zbgw/cmd/ota`: commands (restart, `ON`/`OFF`, URL)
+- `zbgw/update`: installed and latest version as JSON (update entity)
+- `zbgw/cmd/restart`, `zbgw/cmd/permit_join`, `zbgw/cmd/ota`, `zbgw/cmd/install`: commands (restart, `ON`/`OFF`, URL, install latest release)
 - `homeassistant/<type>/zb_<ieee>_<value>/config`, `homeassistant/<type>/zbgw_<value>/config`: discovery
 
 ## Tests

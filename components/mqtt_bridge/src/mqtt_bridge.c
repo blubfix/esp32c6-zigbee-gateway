@@ -12,13 +12,14 @@
 #define LOG_LOCAL_LEVEL ESP_LOG_INFO
 
 #include "mqtt_bridge.h"
-#include "credentials.h"        // MQTT_* (git-ignored)
-#include "wifi_credentials.h"   // WIFI_* (Platzhalter im Repo, lokal ausgenommen)
+#include "credentials.h"        // MQTT_* (git-ignored), leer = in NVS gespeicherte nehmen
+#include "wifi_credentials.h"   // WIFI_* (Platzhalter im Repo, lokal ausgenommen), leer = in NVS gespeicherte nehmen
 
 // cppcheck-suppress misra-c2012-21.6 ; Abweichung D1 (misra/DEVIATIONS.md): snprintf für MQTT-Payloads
 #include <stdio.h>
 #include <string.h>
 #include <inttypes.h>
+#include <strings.h>
 #include "esp_log.h"
 #include "esp_wifi.h"
 #include "esp_netif.h"
@@ -30,6 +31,8 @@
 #include "esp_ota_ops.h"
 #include "esp_https_ota.h"
 #include "esp_crt_bundle.h"
+#include "esp_http_client.h"
+#include "nvs.h"
 #include "mqtt_client.h"
 
 static const char *TAG = "mqtt_bridge";
@@ -45,6 +48,18 @@ static const char *TAG = "mqtt_bridge";
 #define STATUS_INTERVAL_US  60000000ULL     // Diagnose alle 60 s
 #define OUTBOX_LIMIT        (32U * 1024U)   // Broker weg: höchstens so viel puffern, statt den Heap zu füllen
 #define MQTT_QOS            1
+#define UPDATE_TOPIC        "zbgw/update"
+#define RELEASES_URL        "https://github.com/blubfix/esp32c6-zigbee-gateway/releases"
+#define CHECK_INTERVAL_MS   (6U * 3600U * 1000U)    // neue Version auf GitHub suchen
+#define VERIFY_TIMEOUT_US   300000000ULL            // neue Firmware ohne MQTT nach 5 min: zurück zur alten
+#define VERSION_LEN         32U
+#define NOTIFY_CHECK        1U
+#define NOTIFY_INSTALL      2U
+#ifdef XIAO_EXTERNAL_ANTENNA
+#define FIRMWARE_ASSET      "firmware-xiao_esp32c6.bin"
+#else
+#define FIRMWARE_ASSET      "firmware-esp32c6_devkitc.bin"
+#endif
 
 // Ein veröffentlichter Messwert je Sensor = eine HA-Entität.
 typedef struct {
@@ -288,6 +303,7 @@ static void publishGatewayDiscovery(void)
     publishGatewayEntity("sensor", "firmware", "\"name\":\"Firmware\",\"stat_t\":\"" FIRMWARE_TOPIC "\",\"ent_cat\":\"diagnostic\"");
     publishGatewayEntity("switch", "permit_join", "\"name\":\"Anlernen\",\"cmd_t\":\"" CMD_PREFIX "permit_join\",\"stat_t\":\"" PERMIT_JOIN_TOPIC "\",\"ret\":true,\"ic\":\"mdi:zigbee\"");
     publishGatewayEntity("button", "restart", "\"name\":\"Neustart\",\"cmd_t\":\"" CMD_PREFIX "restart\",\"dev_cla\":\"restart\",\"ent_cat\":\"config\"");
+    publishGatewayEntity("update", "update", "\"name\":\"Firmware-Update\",\"stat_t\":\"" UPDATE_TOPIC "\",\"cmd_t\":\"" CMD_PREFIX "install\",\"pl_inst\":\"install\",\"dev_cla\":\"firmware\"");
     publishGatewayEntity("text", "ota", "\"name\":\"Firmware-URL\",\"cmd_t\":\"" CMD_PREFIX "ota\",\"max\":255,\"ent_cat\":\"config\"");
 }
 
@@ -344,17 +360,35 @@ static void publishGatewayStatus(void *arg)
 
 static char otaUrl[CMD_MAX_LEN];
 static TaskHandle_t otaTask;
+static TaskHandle_t checkTask;
+static char latestVersion[VERSION_LEN];   // nur der Prüf-Task schreibt, leer = noch kein Release gefunden
+
+// Zustand für die Update-Entität in HA. Ohne bekanntes Release gilt die laufende Version als neueste.
+static void publishUpdateState(bool inProgress)
+{
+    const char *installed = esp_app_get_description()->version;
+    const char *latest = (latestVersion[0] != '\0') ? latestVersion : installed;
+    char payload[256];
+    int len = snprintf(payload, sizeof(payload),
+                       "{\"installed_version\":\"%s\",\"latest_version\":\"%s\",\"title\":\"Zigbee-Gateway\",\"release_url\":\"" RELEASES_URL "/tag/%s\",\"in_progress\":%s}",
+                       installed, latest, latest, inProgress ? "true" : "false");
+    if (fits(len, sizeof(payload))) {
+        publish(UPDATE_TOPIC, payload, true);
+    }
+}
 
 static void otaRun(void *arg)
 {
     (void)arg;
     ESP_LOGI(TAG, "OTA from %s", otaUrl);
     publish(FIRMWARE_TOPIC, "Update läuft", true);
+    publishUpdateState(true);
     esp_http_client_config_t http = {
         .url               = otaUrl,
         .crt_bundle_attach = &esp_crt_bundle_attach,  // https mit öffentlichen Zertifikaten (z. B. GitHub-Releases)
         .timeout_ms        = 15000,
-        .buffer_size       = 2048,                    // lange Location-Header bei Weiterleitungen
+        .buffer_size       = 4096,                    // GitHub schickt lange Header
+        .buffer_size_tx    = 2048,                    // GitHub leitet auf eine signierte URL mit ~800 Zeichen weiter
         .keep_alive_enable = true,
     };
     esp_https_ota_config_t ota = {.http_config = &http};
@@ -369,10 +403,12 @@ static void otaRun(void *arg)
     char status[64];
     (void)snprintf(status, sizeof(status), "Fehler: %s", esp_err_to_name(err));
     publish(FIRMWARE_TOPIC, status, true);
+    publishUpdateState(false);
     otaTask = NULL;
     vTaskDelete(NULL);
 }
 
+// Grenze: otaTask ohne Lock, MQTT- und Prüf-Task könnten gleichzeitig starten; bei Bedarf Mutex um den Start
 static void startOta(const char *url)
 {
     if (otaTask != NULL) {
@@ -388,18 +424,127 @@ static void startOta(const char *url)
     }
 }
 
-// Erster Start nach einem Update: gültig, sobald MQTT steht. Startet er vorher neu, nimmt der Bootloader die alte Firmware.
-// Grenze: MQTT ist das Kriterium; ist der Broker beim ersten Start nach dem Update aus und der Strom geht weg, fällt er auch zurück.
-static void confirmFirmware(void)
+// GitHub leitet .../releases/latest auf .../releases/tag/<Version> weiter, die Weiterleitung reicht als Abfrage.
+static esp_err_t onReleaseHeader(esp_http_client_event_t *evt)
+{
+    if ((evt->event_id == HTTP_EVENT_ON_HEADER) && (strcasecmp(evt->header_key, "location") == 0)) {
+        const char *tag = strstr(evt->header_value, "/releases/tag/");
+        if (tag != NULL) {
+            (void)strlcpy(latestVersion, &tag[14], sizeof(latestVersion));
+        }
+    }
+    return ESP_OK;
+}
+
+static void checkRelease(void)
+{
+    esp_http_client_config_t http = {
+        .url                   = RELEASES_URL "/latest",
+        .crt_bundle_attach     = &esp_crt_bundle_attach,
+        .timeout_ms            = 15000,
+        .buffer_size           = 4096,
+        .disable_auto_redirect = true,
+        .event_handler         = &onReleaseHeader,
+    };
+    esp_http_client_handle_t req = esp_http_client_init(&http);
+    if (req != NULL) {
+        esp_err_t err = esp_http_client_perform(req);
+        if (err == ESP_OK) {
+            ESP_LOGI(TAG, "latest release: %s", (latestVersion[0] != '\0') ? latestVersion : "-");
+        } else {
+            ESP_LOGW(TAG, "release check: %s", esp_err_to_name(err));
+        }
+        (void)esp_http_client_cleanup(req);
+    }
+}
+
+// Sucht nach dem Verbinden und alle 6 h ein neues Release, installiert es auf Befehl aus HA.
+static void checkRun(void *arg)
+{
+    (void)arg;
+    for (;;) {
+        uint32_t bits = 0U;
+        (void)xTaskNotifyWait(0U, UINT32_MAX, &bits, pdMS_TO_TICKS(CHECK_INTERVAL_MS));
+        if (connected && (otaTask == NULL)) {
+            checkRelease();
+            publishUpdateState(false);
+            if (((bits & NOTIFY_INSTALL) != 0U) && (latestVersion[0] != '\0')) {
+                char url[CMD_MAX_LEN];
+                if (fits(snprintf(url, sizeof(url), RELEASES_URL "/download/%s/" FIRMWARE_ASSET, latestVersion), sizeof(url))) {
+                    startOta(url);
+                }
+            }
+        }
+    }
+}
+
+static bool pendingVerify(void)
 {
     esp_ota_img_states_t state;
-    if ((esp_ota_get_state_partition(esp_ota_get_running_partition(), &state) == ESP_OK) && (state == ESP_OTA_IMG_PENDING_VERIFY)) {
+    return (esp_ota_get_state_partition(esp_ota_get_running_partition(), &state) == ESP_OK) && (state == ESP_OTA_IMG_PENDING_VERIFY);
+}
+
+// Erster Start nach einem Update: gültig, sobald MQTT steht.
+static void confirmFirmware(void)
+{
+    if (pendingVerify()) {
         esp_err_t err = esp_ota_mark_app_valid_cancel_rollback();
         if (err == ESP_OK) {
             ESP_LOGI(TAG, "new firmware confirmed");
         } else {
             ESP_LOGE(TAG, "confirming firmware: %s", esp_err_to_name(err));
         }
+    }
+}
+
+// esp_timer-Callback: kommt die neue Firmware nicht bis zum Broker, zurück zur alten.
+// Grenze: ist der Broker beim Update 5 min lang aus, fällt sie auch zurück.
+static void verifyTimeout(void *arg)
+{
+    (void)arg;
+    if (pendingVerify()) {
+        ESP_LOGE(TAG, "no MQTT with new firmware, rolling back");
+        (void)esp_ota_mark_app_invalid_rollback_and_reboot();
+    }
+}
+
+// Zugangsdaten aus dem Build in NVS übernehmen. Leer (Release aus der CI): die gespeicherten nehmen.
+static esp_err_t syncSetting(nvs_handle_t nvs, const char *key, const char *built, char *out, size_t size)
+{
+    esp_err_t err = ESP_OK;
+    if (built[0] != '\0') {
+        err = nvs_set_str(nvs, key, built);   // NVS schreibt nur, wenn sich der Wert ändert
+    }
+    if (err == ESP_OK) {
+        size_t len = size;
+        err = nvs_get_str(nvs, key, out, &len);
+    }
+    return err;
+}
+
+static char mqttUri[128];
+static char mqttUser[64];
+static char mqttPassword[64];
+
+static void loadMqttSettings(void)
+{
+    nvs_handle_t nvs;
+    esp_err_t err = nvs_open("zbgw", NVS_READWRITE, &nvs);
+    if (err == ESP_OK) {
+        err = syncSetting(nvs, "mqtt_uri", MQTT_URI, mqttUri, sizeof(mqttUri));
+        if (err == ESP_OK) {
+            err = syncSetting(nvs, "mqtt_user", MQTT_USER, mqttUser, sizeof(mqttUser));
+        }
+        if (err == ESP_OK) {
+            err = syncSetting(nvs, "mqtt_pass", MQTT_PASSWORD, mqttPassword, sizeof(mqttPassword));
+        }
+        if (err == ESP_OK) {
+            err = nvs_commit(nvs);
+        }
+        nvs_close(nvs);
+    }
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "MQTT settings: %s (einmal mit ausgefüllter credentials.h flashen)", esp_err_to_name(err));
     }
 }
 
@@ -434,6 +579,8 @@ static void handleCommand(const esp_mqtt_event_t *event, const char *payload)
         }
     } else if (topicIs(event, CMD_PREFIX "ota")) {
         startOta(payload);
+    } else if (topicIs(event, CMD_PREFIX "install")) {
+        (void)xTaskNotify(checkTask, NOTIFY_INSTALL, eSetBits);   // vorher neu prüfen, dann laden
     } else {
         ESP_LOGW(TAG, "unknown command %.*s", event->topic_len, event->topic);
     }
@@ -487,6 +634,7 @@ static void onMqttConnected(void)
         ESP_LOGE(TAG, "subscribe failed");
     }
     publishGatewayStatus(NULL);
+    (void)xTaskNotify(checkTask, NOTIFY_CHECK, eSetBits);
 }
 
 static void onMqttEvent(void *arg, esp_event_base_t base, int32_t id, void *data)
@@ -532,21 +680,34 @@ void mqttBridgeStart(void (*onPermitJoin)(bool open))
     ESP_ERROR_CHECK(esp_wifi_init(&initConfig));
     ESP_ERROR_CHECK(esp_event_handler_register(WIFI_EVENT, WIFI_EVENT_STA_START, &onWifiEvent, NULL));
     ESP_ERROR_CHECK(esp_event_handler_register(WIFI_EVENT, WIFI_EVENT_STA_DISCONNECTED, &onWifiEvent, NULL));
-    wifi_config_t wifiConfig = {0};
-    (void)strlcpy((char *)wifiConfig.sta.ssid, WIFI_SSID, sizeof(wifiConfig.sta.ssid));
-    (void)strlcpy((char *)wifiConfig.sta.password, WIFI_PASSWORD, sizeof(wifiConfig.sta.password));
-    wifiConfig.sta.scan_method = WIFI_ALL_CHANNEL_SCAN;
-    wifiConfig.sta.sort_method = WIFI_CONNECT_AP_BY_SIGNAL;
     ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_STA));
-    ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_STA, &wifiConfig));
+    if (WIFI_SSID[0] != '\0') {   // leer: der WLAN-Treiber nimmt die in NVS gespeicherten Daten
+        wifi_config_t wifiConfig = {0};
+        (void)strlcpy((char *)wifiConfig.sta.ssid, WIFI_SSID, sizeof(wifiConfig.sta.ssid));
+        (void)strlcpy((char *)wifiConfig.sta.password, WIFI_PASSWORD, sizeof(wifiConfig.sta.password));
+        wifiConfig.sta.scan_method = WIFI_ALL_CHANNEL_SCAN;
+        wifiConfig.sta.sort_method = WIFI_CONNECT_AP_BY_SIGNAL;
+        ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_STA, &wifiConfig));
+    }
     ESP_ERROR_CHECK(esp_wifi_start());
     ESP_ERROR_CHECK(esp_coex_wifi_i154_enable());    // ohne: mit Zigbee im Image findet connect() keinen AP (reason 201)
 
+    if (pendingVerify()) {
+        const esp_timer_create_args_t verifyArgs = {.callback = &verifyTimeout, .name = "ota_verify"};
+        esp_timer_handle_t verifyTimer;
+        ESP_ERROR_CHECK(esp_timer_create(&verifyArgs, &verifyTimer));
+        ESP_ERROR_CHECK(esp_timer_start_once(verifyTimer, VERIFY_TIMEOUT_US));
+    }
+    if (xTaskCreate(&checkRun, "fw_check", 8192U, NULL, 3U, &checkTask) != pdPASS) {
+        ESP_ERROR_CHECK(ESP_ERR_NO_MEM);
+    }
+
     // Verbindet sich selbst, sobald eine IP da ist, und danach bei jedem Abbruch neu.
+    loadMqttSettings();
     esp_mqtt_client_config_t mqttConfig = {
-        .broker.address.uri                  = MQTT_URI,
-        .credentials.username                = MQTT_USER,
-        .credentials.authentication.password = MQTT_PASSWORD,
+        .broker.address.uri                  = mqttUri,
+        .credentials.username                = mqttUser,
+        .credentials.authentication.password = mqttPassword,
         .session.last_will.topic             = STATUS_TOPIC,
         .session.last_will.msg               = "offline",
         .session.last_will.qos               = MQTT_QOS,
@@ -555,7 +716,7 @@ void mqttBridgeStart(void (*onPermitJoin)(bool open))
     };
     client = esp_mqtt_client_init(&mqttConfig);
     if (client == NULL) {
-        ESP_LOGE(TAG, "MQTT client init failed, check MQTT_URI in credentials.h");   // Zigbee und Konsole laufen trotzdem
+        ESP_LOGE(TAG, "MQTT client init failed, check MQTT_URI");   // Zigbee und Konsole laufen trotzdem
     } else {
         ESP_ERROR_CHECK(esp_mqtt_client_register_event(client, MQTT_EVENT_ANY, &onMqttEvent, NULL));
         ESP_ERROR_CHECK(esp_mqtt_client_start(client));

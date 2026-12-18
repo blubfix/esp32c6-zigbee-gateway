@@ -1,0 +1,47 @@
+# Baut bei jedem Versions-Tag (v1.0.0, v1.1.0, ...) beide Boards und legt ein GitHub-Release an.
+# Das Gateway findet es selbst und bietet es in Home Assistant als Update an.
+#   git tag v1.0.0 && git push origin v1.0.0
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/cache@v4
+        with:
+          path: ~/.platformio
+          key: pio-${{ hashFiles('platformio.ini') }}
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - run: pip install platformio
+
+      # Keine Zugangsdaten im Release: das Gateway nimmt die beim ersten USB-Flash gespeicherten.
+      - name: Leere Zugangsdaten, Version aus dem Tag
+        run: |
+          printf '#pragma once\n#define MQTT_URI ""\n#define MQTT_USER ""\n#define MQTT_PASSWORD ""\n' > components/mqtt_bridge/include/credentials.h
+          printf '#pragma once\n#define WIFI_SSID ""\n#define WIFI_PASSWORD ""\n' > components/mqtt_bridge/include/wifi_credentials.h
+          echo "$GITHUB_REF_NAME" > version.txt
+
+      - name: Bauen
+        run: |
+          for env in xiao_esp32c6 esp32c6_devkitc; do
+            pio run -e "$env"
+            cp ".pio/build/$env/firmware.bin" "firmware-$env.bin"
+          done
+
+      - name: Release anlegen
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" firmware-*.bin --title "$GITHUB_REF_NAME" --generate-notes
