@@ -1,6 +1,9 @@
-# Name,     Type, SubType, Offset,  Size
-nvs,        data, nvs,     0x9000,  0x6000,
-phy_init,   data, phy,     0xf000,  0x1000,
-factory,    app,  factory, 0x10000, 0x300000,
-zb_storage, data, fat,     ,        16K,
-zb_fct,     data, fat,     ,        1K,
+# Name,     Type, SubType, Offset,   Size
+# zb_storage/zb_fct liegen an derselben Adresse wie im alten factory-Layout: Zigbee-Netz und Sensoren bleiben beim Umstieg erhalten.
+nvs,        data, nvs,     0x9000,   0x6000,
+phy_init,   data, phy,     0xf000,   0x1000,
+ota_0,      app,  ota_0,   0x10000,  0x180000,
+ota_1,      app,  ota_1,   0x190000, 0x180000,
+zb_storage, data, fat,     0x310000, 16K,
+zb_fct,     data, fat,     0x314000, 1K,
+otadata,    data, ota,     0x315000, 0x2000,
