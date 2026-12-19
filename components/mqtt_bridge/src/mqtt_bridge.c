@@ -44,6 +44,7 @@ static const char *TAG = "mqtt_bridge";
 #define CMD_PREFIX          "zbgw/cmd/"
 #define MAX_KNOWN           16U
 #define IEEE_STR_LEN        17U             // 16 Hex-Zeichen + Nullbyte
+#define INFO_LEN            33U             // Hersteller/Modell: ZCL-String max. 32 Zeichen
 #define CMD_MAX_LEN         256U            // längster Befehl: OTA-URL (HA-Textfeld max. 255)
 #define STATUS_INTERVAL_US  60000000ULL     // Diagnose alle 60 s
 #define OUTBOX_LIMIT        (32U * 1024U)   // Broker weg: höchstens so viel puffern, statt den Heap zu füllen
@@ -142,7 +143,23 @@ static volatile bool connected;
 static void (*permitJoinHandler)(bool open);
 // Kein Lock nötig: nur der Zigbee-Task schreibt (erst String, dann Zähler), der MQTT-Task liest.
 static char knownIeee[MAX_KNOWN][IEEE_STR_LEN];
-static volatile size_t knownCount;
+static char knownManufacturer[MAX_KNOWN][INFO_LEN];
+static char knownModel[MAX_KNOWN][INFO_LEN];
+static volatile bool knownSensor[MAX_KNOWN];   // Messwert-Entitäten angekündigt
+static volatile bool knownAction[MAX_KNOWN];   // Aktions-Entität (Tasten) angekündigt
+static volatile size_t knownCount;             // Geräte in der Liste, auch nur mit Hersteller
+
+// Index des Sensors, MAX_KNOWN wenn unbekannt.
+static size_t findSensor(const char *ieee)
+{
+    size_t found = MAX_KNOWN;
+    for (size_t i = 0U; (i < knownCount) && (found == MAX_KNOWN); i++) {
+        if (strcmp(knownIeee[i], ieee) == 0) {
+            found = i;
+        }
+    }
+    return found;
+}
 
 // ============================================================
 //  Veröffentlichen
@@ -174,9 +191,21 @@ bool mqttBridgeFormatDiscovery(size_t index, const char *ieee, char *topic, size
         char unit[48];
         char deviceClass[48];
         char expire[48];
+        char manufacturer[48];
         unit[0] = '\0';
         deviceClass[0] = '\0';
         expire[0] = '\0';
+        manufacturer[0] = '\0';
+        size_t sensor = findSensor(ieee);
+        const char *model = "Temperatur/Feuchte";   // solange der Sensor sein Modell nicht gemeldet hat
+        if (sensor != MAX_KNOWN) {
+            if (knownManufacturer[sensor][0] != '\0') {
+                (void)snprintf(manufacturer, sizeof(manufacturer), ",\"mf\":\"%s\"", knownManufacturer[sensor]);
+            }
+            if (knownModel[sensor][0] != '\0') {
+                model = knownModel[sensor];
+            }
+        }
         if (m->unit != NULL) {
             (void)snprintf(unit, sizeof(unit), ",\"unit_of_meas\":\"%s\"", m->unit);
         }
@@ -189,10 +218,10 @@ bool mqttBridgeFormatDiscovery(size_t index, const char *ieee, char *topic, size
         // sn = IEEE-Adresse, fest im Sensor
         int len = snprintf(payload, payloadSize,
                            "{\"name\":\"%s\",\"uniq_id\":\"zb_%s_%s\",\"stat_t\":\"zbgw/%s/%s\",\"val_tpl\":\"%s\",\"stat_cla\":\"measurement\",\"avty_t\":\"" STATUS_TOPIC "\""
-                           "%s%s%s%s,\"dev\":{\"ids\":[\"zb_%s\"],\"name\":\"Zigbee-Sensor %.4s\",\"mdl\":\"Temperatur/Feuchte\",\"sn\":\"%s\",\"via_device\":\"zbgw\"}}",
+                           "%s%s%s%s,\"dev\":{\"ids\":[\"zb_%s\"],\"name\":\"Zigbee-Sensor %.4s\"%s,\"mdl\":\"%s\",\"sn\":\"%s\",\"via_device\":\"zbgw\"}}",
                            m->name, ieee, m->key, ieee, m->key, m->valueTemplate,
                            unit, deviceClass, expire, m->diagnostic ? ",\"ent_cat\":\"diagnostic\"" : "",
-                           ieee, &ieee[8], ieee);
+                           ieee, &ieee[8], manufacturer, model, ieee);
         int topicLen = snprintf(topic, topicSize, "homeassistant/sensor/zb_%s_%s/config", ieee, m->key);
         ok = fits(len, payloadSize) && fits(topicLen, topicSize);
     }
@@ -214,24 +243,115 @@ static void publishDiscovery(const char *ieee)
 
 static bool isKnown(const char *ieee)
 {
-    bool known = false;
-    for (size_t i = 0U; (i < knownCount) && !known; i++) {
-        known = (strcmp(knownIeee[i], ieee) == 0);
-    }
-    return known;
+    size_t index = findSensor(ieee);
+    return (index != MAX_KNOWN) && knownSensor[index];
 }
 
-// Sensor beim ersten Wert merken und für HA ankündigen.
-static void announceOnce(const char *ieee)
+// Sensor in die Liste aufnehmen. Index, MAX_KNOWN wenn die Liste voll ist.
+static size_t addSensor(const char *ieee)
 {
-    if (isKnown(ieee)) {
-        // schon angekündigt
-    } else if (knownCount >= MAX_KNOWN) {
+    size_t index = MAX_KNOWN;
+    if (knownCount >= MAX_KNOWN) {
         ESP_LOGW(TAG, "%s not announced, limit of %u sensors reached", ieee, MAX_KNOWN);
     } else {
-        (void)strlcpy(knownIeee[knownCount], ieee, IEEE_STR_LEN);
+        index = knownCount;
+        (void)strlcpy(knownIeee[index], ieee, IEEE_STR_LEN);
+        knownManufacturer[index][0] = '\0';
+        knownModel[index][0] = '\0';
+        knownSensor[index] = false;
+        knownAction[index] = false;
         knownCount++;
+    }
+    return index;
+}
+
+// Index des Geräts, neu angelegt wenn nötig. MAX_KNOWN wenn die Liste voll ist.
+static size_t sensorSlot(const char *ieee)
+{
+    size_t index = findSensor(ieee);
+    if (index == MAX_KNOWN) {
+        index = addSensor(ieee);
+    }
+    return index;
+}
+
+// Sensor beim ersten Temperatur- oder Feuchtewert merken und für HA ankündigen.
+static void announceOnce(const char *ieee)
+{
+    size_t index = sensorSlot(ieee);
+    if ((index != MAX_KNOWN) && !knownSensor[index]) {
+        knownSensor[index] = true;
         publishDiscovery(ieee);
+    }
+}
+
+// Tasten eines Geräts als Ereignis-Entität. Nicht const: snprintf-Ziel.
+static bool formatActionDiscovery(size_t index, char *topic, size_t topicSize, char *payload, size_t payloadSize)
+{
+    const char *ieee = knownIeee[index];
+    char manufacturer[48];
+    manufacturer[0] = '\0';
+    if (knownManufacturer[index][0] != '\0') {
+        (void)snprintf(manufacturer, sizeof(manufacturer), ",\"mf\":\"%s\"", knownManufacturer[index]);
+    }
+    const char *model = (knownModel[index][0] != '\0') ? knownModel[index] : "Zigbee-Gerät";
+    int len = snprintf(payload, payloadSize,
+                       "{\"name\":\"Aktion\",\"uniq_id\":\"zb_%s_action\",\"stat_t\":\"zbgw/%s/action\",\"avty_t\":\"" STATUS_TOPIC "\",\"dev_cla\":\"button\","
+                       "\"evt_typ\":[\"on\",\"off\",\"toggle\",\"brightness_move_up\",\"brightness_move_down\",\"brightness_step_up\",\"brightness_step_down\",\"brightness_stop\"],"
+                       "\"dev\":{\"ids\":[\"zb_%s\"],\"name\":\"Zigbee-Gerät %.4s\"%s,\"mdl\":\"%s\",\"sn\":\"%s\",\"via_device\":\"zbgw\"}}",
+                       ieee, ieee, ieee, &ieee[8], manufacturer, model, ieee);
+    int topicLen = snprintf(topic, topicSize, "homeassistant/event/zb_%s_action/config", ieee);
+    return fits(len, payloadSize) && fits(topicLen, topicSize);
+}
+
+static void publishActionDiscovery(size_t index)
+{
+    char topic[96];
+    char payload[768];
+    if (formatActionDiscovery(index, topic, sizeof(topic), payload, sizeof(payload))) {
+        publish(topic, payload, true);
+    } else {
+        ESP_LOGE(TAG, "action discovery %s too long", knownIeee[index]);
+    }
+}
+
+void mqttBridgeDeviceInfo(const char *ieee, const char *manufacturer, const char *model)
+{
+    size_t index = sensorSlot(ieee);
+    if (index != MAX_KNOWN) {
+        (void)strlcpy(knownManufacturer[index], manufacturer, INFO_LEN);
+        (void)strlcpy(knownModel[index], model, INFO_LEN);
+        if ((client != NULL) && knownSensor[index]) {
+            publishDiscovery(ieee);   // retained, HA übernimmt Hersteller und Modell
+        }
+        if ((client != NULL) && knownAction[index]) {
+            publishActionDiscovery(index);
+        }
+    }
+}
+
+void mqttBridgeAction(const char *ieee, const char *action)
+{
+    if ((client != NULL) && (ieee[0] != '\0')) {
+        size_t index = sensorSlot(ieee);
+        if ((index != MAX_KNOWN) && !knownAction[index]) {
+            knownAction[index] = true;
+            publishActionDiscovery(index);
+        }
+        char topic[48];
+        char payload[64];
+        (void)snprintf(topic, sizeof(topic), "zbgw/%s/action", ieee);
+        (void)snprintf(payload, sizeof(payload), "{\"event_type\":\"%s\"}", action);
+        publish(topic, payload, false);
+    }
+}
+
+void mqttBridgeRaw(const char *ieee, const char *json)
+{
+    if ((client != NULL) && (ieee[0] != '\0')) {
+        char topic[48];
+        (void)snprintf(topic, sizeof(topic), "zbgw/%s/raw", ieee);
+        publish(topic, json, false);
     }
 }
 
@@ -244,20 +364,24 @@ static void publishValue(const char *ieee, const char *key, long value)
     publish(topic, payload, false);   // nicht retained: kein Broker-Echo nach Neustart
 }
 
-void mqttBridgeAttribute(const char *ieee, uint16_t cluster, uint16_t attr, long value)
+bool mqttBridgeAttribute(const char *ieee, uint16_t cluster, uint16_t attr, long value)
 {
+    bool handled = false;
     if ((client != NULL) && (ieee[0] != '\0')) {
-        for (size_t i = 0U; i < MEASUREMENT_COUNT; i++) {
+        for (size_t i = 0U; (i < MEASUREMENT_COUNT) && !handled; i++) {
             const Measurement *m = &measurements[i];
             if ((m->cluster != 0U) && (m->cluster == cluster) && (m->attr == attr)) {
-                if (value != m->invalid) {
+                if ((cluster == 0x0402U) || (cluster == 0x0405U)) {   // Temperatur/Feuchte machen ein Gerät zum Sensor
                     announceOnce(ieee);
+                }
+                handled = isKnown(ieee);   // Batterie anderer Geräte geht roh raus
+                if (handled && (value != m->invalid)) {
                     publishValue(ieee, m->key, value);
                 }
-                break;
             }
         }
     }
+    return handled;
 }
 
 // Nur bekannte Sensoren: sonst bekäme jeder Nachbar (Router, Lampe) Temperatur-Entitäten in HA.
@@ -285,7 +409,7 @@ static void publishGatewayEntity(const char *component, const char *key, const c
     char topic[80];
     char payload[640];
     int topicLen = snprintf(topic, sizeof(topic), "homeassistant/%s/zbgw_%s/config", component, key);
-    int len = snprintf(payload, sizeof(payload), "{\"uniq_id\":\"zbgw_%s\",\"avty_t\":\"" STATUS_TOPIC "\",%s,\"dev\":{\"ids\":[\"zbgw\"],\"name\":\"Zigbee-Gateway\",\"mdl\":\"ESP32-C6\",\"sw\":\"%s\"}}",
+    int len = snprintf(payload, sizeof(payload), "{\"uniq_id\":\"zbgw_%s\",\"avty_t\":\"" STATUS_TOPIC "\",%s,\"dev\":{\"ids\":[\"zbgw\"],\"name\":\"Zigbee-Gateway\",\"mf\":\"blubfix\",\"mdl\":\"ESP32-C6\",\"sw\":\"%s\"}}",
                        key, fields, esp_app_get_description()->version);
     if (fits(len, sizeof(payload)) && fits(topicLen, sizeof(topic))) {
         publish(topic, payload, true);
@@ -628,7 +752,12 @@ static void onMqttConnected(void)
     publish(FIRMWARE_TOPIC, esp_app_get_description()->version, true);
     publishGatewayDiscovery();
     for (size_t i = 0U; i < knownCount; i++) {
-        publishDiscovery(knownIeee[i]);
+        if (knownSensor[i]) {
+            publishDiscovery(knownIeee[i]);
+        }
+        if (knownAction[i]) {
+            publishActionDiscovery(i);
+        }
     }
     if (esp_mqtt_client_subscribe_single(client, CMD_PREFIX "#", MQTT_QOS) < 0) {
         ESP_LOGE(TAG, "subscribe failed");

@@ -2,11 +2,11 @@
 
 ![Case for the XIAO ESP32-C6](titelbild.jpg)
 
-My firmware for getting Sonoff SNZB-02 temperature sensors into Home Assistant without Zigbee2MQTT or ZHA. The ESP32-C6 acts as Zigbee coordinator and sends the readings over Wi-Fi to the MQTT broker. Thanks to MQTT Discovery, the sensors show up on their own.
+My firmware for getting Zigbee temperature sensors (e.g. Sonoff SNZB-02) and switches (e.g. IKEA TRADFRI) into Home Assistant without Zigbee2MQTT or ZHA. The ESP32-C6 acts as Zigbee coordinator and sends readings and button presses over Wi-Fi to the MQTT broker. Thanks to MQTT Discovery, the devices show up on their own, with the manufacturer and model they report.
 
 Written in C with ESP-IDF, built with PlatformIO.
 
-Other devices such as lights or switches are not supported. Up to 16 sensors are reported.
+Any other Zigbee device can join too; whatever the gateway does not know is published raw over MQTT (see [MQTT topics](#mqtt-topics)). Lights and plugs cannot be controlled from Home Assistant yet. Up to 16 devices are reported.
 
 ## Hardware
 
@@ -50,6 +50,8 @@ Hold the button on the SNZB-02 for five seconds. A "Zigbee-Sensor" device with t
 
 As long as the "Anlernen" (pairing) switch on the "Zigbee-Gateway" device in Home Assistant is on (the default), the network stays open and any device in range can join. Turn it off once pairing is done. The state is stored on the broker and survives restarts.
 
+Switches and remotes (e.g. IKEA TRADFRI on/off switch: press the pairing button four times within 5 seconds) are bound to the gateway while pairing. Their button presses show up as the "Aktion" event entity, usable as an automation trigger: `on`, `off`, `toggle`, `brightness_move_up`/`down`, `brightness_step_up`/`down`, `brightness_stop`.
+
 The LED on the XIAO flashes every 10 s while everything is running. One blink means a reading was received, three blinks mean a known sensor is back, five seconds of fast blinking mean a new sensor.
 
 ## Gateway in Home Assistant
@@ -73,7 +75,7 @@ git tag v1.1.0
 git push origin v1.1.0
 ```
 
-Release builds contain no credentials and use the ones stored on the gateway. A gateway that has never been flashed over USB with filled-in credentials therefore cannot use them.
+Release builds contain no credentials. They use the Wi-Fi and MQTT credentials the gateway stored when it was first flashed over USB. A new gateway therefore has to be flashed over USB once (see [Flashing](#flashing)) before it can install releases.
 
 Your own build without a release: enter a URL to a `firmware.bin` in the "Firmware-URL" field, e.g. from a local web server (`python3 -m http.server` in `.pio/build/xiao_esp32c6`). Entering the same URL a second time does nothing, because Home Assistant does not resend unchanged text; append something like `?v=2` in that case.
 
@@ -88,7 +90,9 @@ The "Neustart" (restart) button is ignored while an update is running. If the ne
 
 ## MQTT topics
 
-- `zbgw/<ieee>/<value>`: raw values
+- `zbgw/<ieee>/<value>`: readings of known sensors (temperature, humidity, battery, signal)
+- `zbgw/<ieee>/action`: button presses as `{"event_type":"on"}`
+- `zbgw/<ieee>/raw`: everything else, raw as JSON: attributes as `{"ep":1,"cluster":6,"attr":0,"value":1}`, commands and unknown clusters as `{"ep":1,"cluster":6,"cmd":1,"common":false,"data":"<payload hex>"}`
 - `zbgw/status`: `online` or `offline`
 - `zbgw/gateway`: diagnostics as JSON, every 60 s
 - `zbgw/firmware`, `zbgw/permit_join`: version/update status, pairing `ON`/`OFF`

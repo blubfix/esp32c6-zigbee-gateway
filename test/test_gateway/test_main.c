@@ -164,6 +164,20 @@ static void test_discovery_payloads(void)
     TEST_ASSERT_FALSE(mqttBridgeFormatDiscovery(0U, TEST_IEEE, topic, sizeof(topic), payload, 100U));   // abgeschnitten
 }
 
+// Hersteller und Modell aus dem Sensor landen in der Discovery, vorher gilt der Platzhalter.
+static void test_discovery_manufacturer(void)
+{
+    char topic[96];
+    char payload[768];
+    TEST_ASSERT_TRUE(mqttBridgeFormatDiscovery(0U, "00124b00aabbccdd", topic, sizeof(topic), payload, sizeof(payload)));
+    TEST_ASSERT_NULL(strstr(payload, "\"mf\""));
+    TEST_ASSERT_NOT_NULL(strstr(payload, "\"mdl\":\"Temperatur/Feuchte\""));
+    mqttBridgeDeviceInfo("00124b00aabbccdd", "eWeLink", "TH01");
+    TEST_ASSERT_TRUE(mqttBridgeFormatDiscovery(0U, "00124b00aabbccdd", topic, sizeof(topic), payload, sizeof(payload)));
+    TEST_ASSERT_NOT_NULL(strstr(payload, "\"mf\":\"eWeLink\",\"mdl\":\"TH01\""));
+    TEST_ASSERT_EQUAL_MESSAGE(0, braceDepth(payload), payload);
+}
+
 void app_main(void)
 {
     vTaskDelay(pdMS_TO_TICKS(2000U));   // USB-Konsole nach dem Reset wieder verbinden lassen
@@ -175,6 +189,7 @@ void app_main(void)
     RUN_TEST(test_decode_value);
     RUN_TEST(test_device_list);
     RUN_TEST(test_discovery_payloads);
+    RUN_TEST(test_discovery_manufacturer);
     deviceList(true);
     UNITY_END();
 }

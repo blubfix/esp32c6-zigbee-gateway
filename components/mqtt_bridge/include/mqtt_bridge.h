@@ -10,7 +10,9 @@
 //  Hält WLAN und die MQTT-Verbindung zum Broker (Mosquitto-Add-on
 //  in Home Assistant) und veröffentlicht die Sensorwerte:
 //    homeassistant/sensor/zb_<ieee>_<key>/config   Discovery (retained)
-//    zbgw/<ieee>/<key>                             Rohwert
+//    zbgw/<ieee>/<key>                             Rohwert eines bekannten Messwerts
+//    zbgw/<ieee>/action                            Tastendruck (HA-Ereignis)
+//    zbgw/<ieee>/raw                               alles Unbekannte, roh als JSON
 //    zbgw/status                                   online/offline (LWT)
 //  Die Umrechnung (z. B. /100) steht im value_template der Discovery.
 //
@@ -29,9 +31,19 @@
 // onPermitJoin läuft im MQTT-Task, wenn Home Assistant den Schalter "Anlernen" umlegt.
 void mqttBridgeStart(void (*onPermitJoin)(bool open));
 
-// Attributwert eines Sensors veröffentlichen; unbekannte Cluster/Attribute werden ignoriert.
+// Attributwert eines Sensors veröffentlichen. false: kein bekannter Messwert, der Aufrufer schickt ihn roh.
 // ieee: 16 Hex-Zeichen MSB zuerst. Nicht blockierend (landet in der MQTT-Outbox).
-void mqttBridgeAttribute(const char *ieee, uint16_t cluster, uint16_t attr, long value);
+bool mqttBridgeAttribute(const char *ieee, uint16_t cluster, uint16_t attr, long value);
+
+// Tastendruck (z. B. IKEA-Schalter) als HA-Ereignis: on, off, toggle, brightness_move_up/down, brightness_step_up/down, brightness_stop.
+void mqttBridgeAction(const char *ieee, const char *action);
+
+// Unbekannte Werte und Befehle roh als JSON auf zbgw/<ieee>/raw.
+void mqttBridgeRaw(const char *ieee, const char *json);
+
+// Hersteller und Modell eines Geräts (aus seinem Basic-Cluster) merken. In HA erscheint es
+// erst mit dem ersten Messwert oder Tastendruck, dann mit diesen Angaben.
+void mqttBridgeDeviceInfo(const char *ieee, const char *manufacturer, const char *model);
 
 // Funkqualität eines Sensors veröffentlichen (nur für Sensoren, die schon einen Messwert geliefert haben).
 void mqttBridgeLink(const char *ieee, uint8_t lqi, int8_t rssi);
